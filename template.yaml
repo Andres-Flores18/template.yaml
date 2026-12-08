@@ -1,0 +1,446 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'EFT CCY0010 - Arquitectura Web 3 Capas en AWS Academy Learner Lab'
+
+Parameters:
+  Iniciales:
+    Type: String
+    Default: 'XX'
+    MinLength: 2
+    MaxLength: 4
+    AllowedPattern: '^[A-Za-z]+$'
+    Description: 'Tus iniciales en mayusculas (ej. JP). Se usaran en todos los Name tags.'
+  SufijoUnicoS3:
+    Type: String
+    Default: '2026ccy0010'
+    AllowedPattern: '^[a-z0-9-]+$'
+    Description: 'Sufijo en minusculas para garantizar que el nombre del bucket S3 sea unico en el mundo.'
+  DBPassword:
+    Type: String
+    NoEcho: true
+    Default: 'Admin12345!'
+    MinLength: 8
+    Description: 'Contrasena maestra para MySQL RDS (minimo 8 caracteres).'
+
+Resources:
+  # ==========================================
+  # 1. RED (VPC, SUBREDES, IGW, TABLAS RUTEO)
+  # ==========================================
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'VPC-${Iniciales}'
+
+  IGW:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub 'IGW-${Iniciales}'
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref IGW
+
+  SubnetPublicaA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'Subnet-Publica-A-${Iniciales}'
+
+  SubnetPublicaB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'Subnet-Publica-B-${Iniciales}'
+
+  SubnetPrivadaA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub 'Subnet-Privada-A-${Iniciales}'
+
+  SubnetPrivadaB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub 'Subnet-Privada-B-${Iniciales}'
+
+  RTPublica:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub 'RT-Publica-${Iniciales}'
+
+  RutaInternetPublica:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref RTPublica
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref IGW
+
+  AssocPublicaA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetPublicaA
+      RouteTableId: !Ref RTPublica
+
+  AssocPublicaB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetPublicaB
+      RouteTableId: !Ref RTPublica
+
+  RTPrivada:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub 'RT-Privada-${Iniciales}'
+
+  AssocPrivadaA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetPrivadaA
+      RouteTableId: !Ref RTPrivada
+
+  AssocPrivadaB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetPrivadaB
+      RouteTableId: !Ref RTPrivada
+
+  # ==========================================
+  # 2. SEGURIDAD (SECURITY GROUPS ENCADENADOS)
+  # ==========================================
+  SGALB:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: 'Permite HTTP 80 desde Internet al ALB'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-ALB-${Iniciales}'
+
+  SGWeb:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: 'Permite HTTP 80 solo desde SG-ALB'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref SGALB
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-Web-${Iniciales}'
+
+  SGDB:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: 'Permite MySQL 3306 solo desde SG-Web'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref SGWeb
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-DB-${Iniciales}'
+
+  # ==========================================
+  # 3. ALMACENAMIENTO S3 (LOGO Y CSS)
+  # ==========================================
+  BucketS3:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 's3-web-${SufijoUnicoS3}'
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'S3-${Iniciales}'
+
+  BucketPolicyS3:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BucketS3
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadGetObject
+            Effect: Allow
+            Principal: '*'
+            Action: 's3:GetObject'
+            Resource: !Sub '${BucketS3.Arn}/*'
+
+  # ==========================================
+  # 4. BASE DE DATOS RDS MULTI-AZ (PRIVADA)
+  # ==========================================
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: 'Subredes privadas para RDS Multi-AZ'
+      SubnetIds:
+        - !Ref SubnetPrivadaA
+        - !Ref SubnetPrivadaB
+      Tags:
+        - Key: Name
+          Value: !Sub 'DBSubnetGroup-${Iniciales}'
+
+  RDSInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceIdentifier: !Sub 'rds-db-${SufijoUnicoS3}'
+      DBInstanceClass: db.t3.micro
+      Engine: mysql
+      EngineVersion: '8.0'
+      AllocatedStorage: 20
+      StorageType: gp2
+      StorageEncrypted: true
+      MultiAZ: true
+      PubliclyAccessible: false
+      MasterUsername: admin
+      MasterUserPassword: !Ref DBPassword
+      DBName: webdb
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref SGDB
+      BackupRetentionPeriod: 7
+      DeletionProtection: false
+      Tags:
+        - Key: Name
+          Value: !Sub 'RDS-${Iniciales}'
+
+  # ==========================================
+  # 5. COMPUTO, BALANCEO Y AUTO SCALING
+  # ==========================================
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub 'ALB-${Iniciales}'
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref SubnetPublicaA
+        - !Ref SubnetPublicaB
+      SecurityGroups:
+        - !Ref SGALB
+      Tags:
+        - Key: Name
+          Value: !Sub 'ALB-${Iniciales}'
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'TG-${Iniciales}'
+      Port: 80
+      Protocol: HTTP
+      VpcId: !Ref VPC
+      HealthCheckPath: /health.html
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Tags:
+        - Key: Name
+          Value: !Sub 'TG-${Iniciales}'
+
+  ListenerALB:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    DependsOn:
+      - RDSInstance
+      - BucketPolicyS3
+    Properties:
+      LaunchTemplateName: !Sub 'LT-${Iniciales}'
+      LaunchTemplateData:
+        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        InstanceType: t3.micro
+        # LabInstanceProfile es el rol precreado obligatorio en AWS Academy Learner Lab
+        IamInstanceProfile:
+          Name: LabInstanceProfile
+        SecurityGroupIds:
+          - !Ref SGWeb
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub 'EC2-${Iniciales}'
+          - ResourceType: volume
+            Tags:
+              - Key: Name
+                Value: !Sub 'EBS-${Iniciales}'
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            dnf update -y
+            dnf install -y httpd php php-mysqli
+            systemctl start httpd
+            systemctl enable httpd
+
+            # 1. Crear archivo de Health Check para el ALB
+            echo "OK" > /var/www/html/health.html
+
+            # 2. Crear y subir estilo.css y logo.svg al bucket S3 usando LabInstanceProfile
+            cat << 'EOF' > /tmp/estilo.css
+            body { font-family: Arial, sans-serif; background-color: #f4f6f9; color: #232f3e; margin: 0; padding: 40px; }
+            .card { max-width: 700px; margin: auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+            h1 { color: #ff9900; }
+            .badge { display: inline-block; background: #232f3e; color: white; padding: 5px 10px; border-radius: 4px; font-size: 0.9em; }
+            .ok { color: #1d8102; font-weight: bold; }
+            EOF
+
+            cat << 'EOF' > /tmp/logo.svg
+            <svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50">
+              <rect width="180" height="50" rx="8" fill="#232f3e"/>
+              <text x="20" y="32" font-family="Arial" font-size="20" font-weight="bold" fill="#ff9900">AWS 3-Tier-${Iniciales}</text>
+            </svg>
+            EOF
+
+            aws s3 cp /tmp/estilo.css s3://${BucketS3}/estilo.css --content-type "text/css"
+            aws s3 cp /tmp/logo.svg s3://${BucketS3}/logo.svg --content-type "image/svg+xml"
+
+            # 3. Crear aplicacion PHP que conecta a RDS Multi-AZ y carga estaticos desde S3
+            cat << 'EOF' > /var/www/html/index.php
+            <?php
+            $token = shell_exec('curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600"');
+            $instance_id = shell_exec("curl -s -H \"X-aws-ec2-metadata-token: $token\" http://169.254.169.254/latest/meta-data/instance-id");
+            $az = shell_exec("curl -s -H \"X-aws-ec2-metadata-token: $token\" http://169.254.169.254/latest/meta-data/placement/availability-zone");
+
+            $host = "${RDSInstance.Endpoint.Address}";
+            $user = "admin";
+            $pass = "${DBPassword}";
+            $db   = "webdb";
+
+            $conn = new mysqli($host, $user, $pass, $db);
+            $db_status = "";
+            $visitas = 0;
+
+            if ($conn->connect_error) {
+                $db_status = "Error de conexion: " . $conn->connect_error;
+            } else {
+                $db_status = "Conexión a RDS exitosa";
+                $conn->query("CREATE TABLE IF NOT EXISTS visitas (id INT AUTO_INCREMENT PRIMARY KEY, fecha TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+                $conn->query("INSERT INTO visitas () VALUES ()");
+                $res = $conn->query("SELECT COUNT(*) AS total FROM visitas");
+                $row = $res->fetch_assoc();
+                $visitas = $row['total'];
+                $conn->close();
+            }
+            ?>
+            <!DOCTYPE html>
+            <html lang="es">
+            <head>
+              <meta charset="UTF-8">
+              <title>Arquitectura 3 Capas - ${Iniciales}</title>
+              <link rel="stylesheet" href="https://${BucketS3.RegionalDomainName}/estilo.css">
+            </head>
+            <body>
+              <div class="card">
+                <img src="https://${BucketS3.RegionalDomainName}/logo.svg" alt="Logo AWS">
+                <h1>Sitio Web en 3 Capas - CCY0010</h1>
+                <p><strong>Instancia EC2 atendiendo:</strong> <span class="badge"><?php echo $instance_id; ?></span></p>
+                <p><strong>Zona de Disponibilidad (AZ):</strong> <span class="badge"><?php echo $az; ?></span></p>
+                <hr>
+                <p><strong>Estado Base de Datos RDS:</strong> <span class="ok"><?php echo $db_status; ?></span></p>
+                <p><strong>Contador de visitas (persistido en MySQL):</strong> <?php echo $visitas; ?></p>
+              </div>
+            </body>
+            </html>
+            EOF
+            rm -f /var/www/html/index.html
+
+  ASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub 'ASG-${Iniciales}'
+      VPCZoneIdentifier:
+        - !Ref SubnetPublicaA
+        - !Ref SubnetPublicaB
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: '2'
+      DesiredCapacity: '2'
+      MaxSize: '4'
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 120
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      Tags:
+        - Key: Name
+          Value: !Sub 'ASG-${Iniciales}'
+          PropagateAtLaunch: false
+
+  ScalingPolicyCPU:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref ASG
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50.0
+
+Outputs:
+  URLSitio:
+    Description: 'URL publica del Application Load Balancer'
+    Value: !Sub 'http://${ALB.DNSName}'
+  EndpointRDS:
+    Description: 'Endpoint DNS privado de RDS Multi-AZ'
+    Value: !GetAtt RDSInstance.Endpoint.Address
+  NombreBucketS3:
+    Description: 'Nombre del bucket S3 de recursos estaticos'
+    Value: !Ref BucketS3
